@@ -724,6 +724,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Slash/bang commands inside a thread act only on the starter or the addressed bot.
         self._owned_threads = ThreadParticipationTracker("matrix_owned")
         self._thread_root_owner_cache: dict[str, bool] = {}  # root event_id -> authored by this bot
+        self._thread_root_text_seen: set[str] = set()  # bot-authored roots whose text was already attached
         self._parked_voices = ParkedVoices()  # unmentioned voice awaiting a bare @mention
         self._require_mention: bool = self._parse_require_mention(config)
         self._thread_require_mention: bool = self._parse_thread_require_mention(config)
@@ -1948,7 +1949,8 @@ class MatrixAdapter(BasePlatformAdapter):
                     "Matrix: ignoring message %s in %s — room not in MATRIX_ALLOWED_ROOMS whitelist", event_id, room_id)
                 return None
             is_free_room = room_id in self._free_rooms
-            in_bot_thread = bool(thread_id and thread_id in self._threads)
+            in_bot_thread = bool(thread_id and (
+                thread_id in self._threads or await self._is_thread_owner(room_id, thread_id)))
             # Command gate: ``!cmd`` is normalized to ``/cmd`` BEFORE any mention rule so both
             # prefixes share one policy; an unknown ``!word`` stays chat text (cmd_text is None).
             cmd_text = self._gate_command_text(body, relates_to)
@@ -2104,6 +2106,27 @@ class MatrixAdapter(BasePlatformAdapter):
             await self._owned_threads.mark_async(thread_id)
         return cached
 
+    async def _bot_thread_root_text(self, room_id: str, thread_id: str) -> Optional[str]:
+        """Body of a thread root this bot authored (e.g. a cron-delivered notification), once per
+        thread per process: a human reply in that thread reaches the agent without the quoted
+        original (Element X sends no reply fallback), so attach it as reply context."""
+        if thread_id in self._thread_root_text_seen or not await self._is_thread_owner(room_id, thread_id):
+            return None
+        client = self._client
+        if client is None or not hasattr(client, "get_event"):
+            return None
+        try:
+            root = await asyncio.wait_for(client.get_event(RoomID(room_id), EventID(thread_id)), timeout=10)
+        except Exception:
+            logger.debug("Matrix: thread root text lookup failed for %s", thread_id, exc_info=True)
+            return None
+        content = getattr(root, "content", None)
+        text = content.get("body") if isinstance(content, dict) else getattr(content, "body", None)
+        if len(self._thread_root_text_seen) > 2000:
+            self._thread_root_text_seen.clear()
+        self._thread_root_text_seen.add(thread_id)
+        return str(text).strip() or None if text else None
+
     async def _joined_member_ids(self, room_id: str) -> Optional[set[str]]:
         """Lowercased MXIDs of the *joined* members (invited/left excluded), or None when unknown or
         empty (callers fail closed)."""
@@ -2254,9 +2277,14 @@ class MatrixAdapter(BasePlatformAdapter):
             ctx = await self._resolve_message_context(room_id, sender, event_id, body, source_content, relates_to)
         if ctx is None:
             return None
-        body, _is_dm, _chat_type, _thread_id, display_name, source = ctx
+        body, _is_dm, _chat_type, thread_id, display_name, source = ctx
         body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name = (
             await self._extract_reply_context(room_id, body, relates_to))
+        if thread_id and not reply_to_text:
+            root_text = await self._bot_thread_root_text(room_id, thread_id)
+            if root_text:
+                reply_to_text = root_text
+                reply_to = reply_to or thread_id
         media_msgtype = extra.pop("media_msgtype", None)
         if media_msgtype is None:
             # Re-normalize after reply stripping so ``> quoted\n\n!model`` is still a command.
