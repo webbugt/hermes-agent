@@ -669,6 +669,8 @@ class TestMatrixRequirements:
         monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "syt_test")
         monkeypatch.setenv("MATRIX_HOMESERVER", "https://matrix.example.org")
         monkeypatch.setenv("MATRIX_ENCRYPTION", "true")
+        # Pin the mode: a host profile .env may set MATRIX_E2EE_MODE=optional, which overrides the legacy flag.
+        monkeypatch.setenv("MATRIX_E2EE_MODE", "required")
 
         import plugins.platforms.matrix.adapter as matrix_mod
         with patch.object(matrix_mod, "_check_e2ee_deps", return_value=False), \
@@ -897,8 +899,10 @@ class TestMatrixE2EEHardFail:
     """connect() must refuse to start when E2EE is requested but deps are missing."""
 
     @pytest.mark.asyncio
-    async def test_connect_fails_when_encryption_true_but_no_e2ee_deps(self):
+    async def test_connect_fails_when_encryption_true_but_no_e2ee_deps(self, monkeypatch):
         from plugins.platforms.matrix.adapter import MatrixAdapter
+        # Pin the mode: a host profile .env may set MATRIX_E2EE_MODE=optional, which overrides the legacy flag.
+        monkeypatch.setenv("MATRIX_E2EE_MODE", "required")
 
         config = PlatformConfig(
             enabled=True,
