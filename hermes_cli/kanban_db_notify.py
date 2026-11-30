@@ -94,8 +94,10 @@ def add_notify_sub(
     valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
     # api_server is stateless: the adapter has no send(), the wake self-post IS
     # the delivery. A plain 'notify' default would leave those subs with no
-    # delivery mechanism at all. Explicit modes still win.
-    insert_mode = valid_mode or ("notify+wake" if platform == "api_server" else "notify")
+    # delivery mechanism at all. Matrix subs default to notify+wake too: a
+    # notify-only thread sub never resumes the agent. Explicit modes still win.
+    # Matrix: same stateless-style default, so a thread's terminal events wake the thread's agent.
+    insert_mode = valid_mode or ("notify+wake" if platform in ("api_server", "matrix") else "notify")
     key = _sub_key(task_id, platform, chat_id, thread_id)
     with _kb.write_txn(conn):
         existing = conn.execute(

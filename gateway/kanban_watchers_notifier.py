@@ -121,6 +121,18 @@ _ANCHORLESS_WARNED: set[tuple] = set()
 # rows need a recorded ``parent_chat_id`` to be placed under a channel-level route.
 _THREAD_CHAT_TYPES = frozenset({"thread", "forum", "forum_post", "forum-post", "topic"})
 
+# Platforms whose inbound thread messages are keyed as chat_type 'group' + thread_id. A wake built
+# from a stored 'thread' would key to ``<platform>:thread:…`` instead, a fresh session with no thread
+# context, so the wake is normalized to the inbound key here.
+_GROUP_KEYED_THREAD_PLATFORMS = frozenset({"matrix"})
+
+
+def _wake_chat_type(platform: str, chat_type: str, thread_id: Optional[str]) -> str:
+    """Chat type for the wake ``SessionSource`` so its session key matches the thread's own session."""
+    if thread_id and (platform or "").lower() in _GROUP_KEYED_THREAD_PLATFORMS and chat_type.lower() in _THREAD_CHAT_TYPES:
+        return "group"
+    return chat_type
+
 
 def _chat_type_of(sub: dict, metadata: dict) -> str:
     """The subscription's chat type, normalized; ``""`` when the row records none."""
@@ -675,7 +687,8 @@ class _KanbanNotification:
         _delivery_meta = sub.get("delivery_metadata") or {}
         _chat_type = str(sub.get("chat_type") or _delivery_meta.get("chat_type") or "").strip()
         _source = SessionSource(
-            platform=self.plat, chat_id=sub["chat_id"], chat_type=_chat_type or "group",
+            platform=self.plat, chat_id=sub["chat_id"],
+            chat_type=_wake_chat_type(self.platform_str, _chat_type or "group", sub.get("thread_id") or None),
             thread_id=sub.get("thread_id") or None, user_id=sub.get("user_id"), user_id_alt=sub.get("user_id_alt"),
             profile=self.sub_profile or None, scope_id=_wake_scope_id(self.adapter, sub),
             parent_chat_id=_delivery_meta.get("parent_chat_id"),
