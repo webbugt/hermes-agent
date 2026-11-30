@@ -8,10 +8,12 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+from typing import Callable
 from typing import Iterable
 from typing import Mapping
 from typing import Optional
@@ -26,6 +28,51 @@ if TYPE_CHECKING:
 _NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
 
 _SCALAR_TYPES = (str, int, float, bool)
+
+logger = logging.getLogger(__name__)
+
+# Platforms whose chat ids are rooms that can hold threads. A subscription to
+# one of these must never silently fall back to chat_type 'dm': that stamps a
+# room/thread origin as a DM and (with no thread_id) delivers to the room root.
+_ROOM_PLATFORMS = frozenset({"matrix"})
+
+
+def resolve_notify_chat_type(
+    platform: str,
+    chat_id: str,
+    thread_id: Optional[str],
+    chat_type: Optional[str],
+) -> tuple[str, Optional[str]]:
+    """Chat type to store for a NEW subscription, plus an optional warning.
+
+    An explicit ``chat_type`` always wins (an explicit ``dm`` stays ``dm``).
+    When it is omitted:
+
+    * room platforms (Matrix) with a thread -> ``'thread'``;
+    * room platforms without a thread -> ``'group'`` and a warning: the DB
+      layer cannot tell a DM room from a group room, and the notification will
+      land in the room root, so the caller should pass a thread or an explicit
+      chat type;
+    * every other platform keeps the legacy ``'dm'`` default.
+
+    The warning is also returned for an explicit non-dm room chat type with no
+    thread, since that subscription is delivered to the room root as well.
+    """
+    explicit = (chat_type or "").strip().lower() or None
+    if (platform or "").strip().lower() not in _ROOM_PLATFORMS:
+        return explicit or "dm", None
+    if explicit == "dm":
+        return "dm", None
+    if thread_id:
+        return explicit or "thread", None
+    resolved = explicit or "group"
+    origin = f"chat_type '{explicit}'" if explicit else "no --chat-type"
+    return resolved, (
+        f"{platform}:{chat_id} subscribed with {origin} and no thread id: notifications go to the "
+        "room root, not a thread. Pass --thread-id to target a thread"
+        + ("" if explicit else f"; stored chat_type='{resolved}' (pass --chat-type dm if this is a DM room)")
+        + "."
+    )
 
 # Subscription primary key predicate; every per-row statement below binds
 # ``(task_id, platform, chat_id, thread_id or "")`` against it.
@@ -77,6 +124,7 @@ def add_notify_sub(
     notifier_profile: Optional[str] = None,
     delivery_mode: Optional[str] = None,
     delivery_metadata: Optional[Mapping[str, Any]] = None,
+    on_warning: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Register a gateway source wanting terminal-state notifications for
     ``task_id``; idempotent on (task, platform, chat, thread).
@@ -90,7 +138,15 @@ def add_notify_sub(
     into an existing row so re-subscribing never discards them. New subs start
     caught up (``last_event_id`` =
     ``MAX(task_events.id)``) so the notifier never replays history at boot.
+
+    A NEW row's ``chat_type`` comes from :func:`resolve_notify_chat_type`
+    (never a blind ``'dm'`` for a Matrix room/thread); an omitted ``chat_type``
+    still leaves an EXISTING row's value unchanged. Routing warnings go to
+    ``on_warning`` (default: ``logger.warning``).
     """
+    stored_chat_type, chat_warning = resolve_notify_chat_type(platform, chat_id, thread_id, chat_type)
+    if chat_warning:
+        (on_warning or logger.warning)(chat_warning)
     valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
     # api_server is stateless: the adapter has no send(), the wake self-post IS
     # the delivery. A plain 'notify' default would leave those subs with no
@@ -123,7 +179,7 @@ def add_notify_sub(
                     COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ?), 0))
             """,
             (
-                *key, user_id, user_id_alt, chat_type or "dm", notifier_profile,
+                *key, user_id, user_id_alt, stored_chat_type, notifier_profile,
                 insert_mode, metadata_json, int(time.time()), task_id,
             ),
         )

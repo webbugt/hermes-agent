@@ -394,7 +394,9 @@ _SPECS = [
         _arg("--chat-type", choices=("dm", "group", "channel", "thread"),
              help="Originating source chat_type, recorded so the active-wake delivery "
                   "modes resolve the operator's real session. Omit to leave an "
-                  "existing sub unchanged (new subs default to 'dm')."),
+                  "existing sub unchanged. New subs default to 'dm', except Matrix: "
+                  "'thread' when --thread-id is given, otherwise 'group' with a warning "
+                  "(pass 'dm' explicitly for a DM room)."),
         _arg("--parent-chat-id",
              help="Parent channel ID for a thread or forum post, used for multiplex profile routing."),
         _arg("--guild-id",
