@@ -1586,8 +1586,8 @@ KANBAN_GOAL_CONTINUATION_TEMPLATE = (
     "Reason: {reason}\n\n"
     "Take the next concrete step toward completing the task. When the work "
     "is genuinely finished, call kanban_complete with a summary. If it is a "
-    "code change that needs same-card review before counting as done, call "
-    "kanban_request_review with a summary instead. If you are blocked and "
+    "code change that needs review by an independent profile before counting as done, call "
+    "kanban_request_review with a summary and reviewer=<a different profile than you> instead. If you are blocked and "
     "need human input, call kanban_block with a reason. Do not stop without "
     "calling one of them."
 )
@@ -1598,8 +1598,8 @@ KANBAN_GOAL_FINALIZE_TEMPLATE = (
     "[The work looks complete, but the task is still open]\n"
     "Reason: {reason}\n\n"
     "If the task is genuinely done, call kanban_complete now with a short "
-    "summary of what you did. If it is a code change awaiting same-card review, "
-    "call kanban_request_review with that summary instead. If something still "
+    "summary of what you did. If it is a code change awaiting review, "
+    "call kanban_request_review with that summary and reviewer=<a different profile than you> instead. If something still "
     "blocks completion, call kanban_block with the reason instead."
 )
 
