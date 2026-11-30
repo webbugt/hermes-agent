@@ -303,6 +303,10 @@ DEFAULT_CONFIG = {
         # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
         # = SIGTERM only.
         "daemon_term_grace_seconds": 2.0,
+        # Max wall-clock seconds a background terminal process may run before the gateway
+        # kills its whole process tree (SIGTERM, then SIGKILL after the grace above). Stops
+        # an agent's poller or forgotten job from outliving its purpose. 0 disables.
+        "background_max_runtime_seconds": 28800.0,
         # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete
         # background processes to finish. The dying parent owns their stdout pipes, so exiting
         # immediately kills the delivery (e.g. Bot Mode handoff replies via message_agent /
