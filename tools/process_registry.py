@@ -84,6 +84,10 @@ WATCH_LIFETIME_MAX_HITS = 8
 # it into a 5-second poll; the output slice is capped like a completion notice.
 HEARTBEAT_MIN_SECONDS = 60
 HEARTBEAT_TICK_SECONDS = 5
+# Background max runtime: default wall-clock cap per background process (8h; config
+# terminal.background_max_runtime_seconds, 0 disables) and how often the sweep runs.
+MAX_RUNTIME_DEFAULT_SECONDS = 28800.0
+MAX_RUNTIME_CHECK_SECONDS = 30
 # Reader final drain after a reconcile saw the direct child exit: the exited child's unread tail is at
 # most one pipe buffer (Linux pipe-max-size default 1 MiB), and the reader publishes within one select
 # interval plus that drain.
@@ -744,16 +748,53 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def _heartbeat_loop(self) -> None:
         """One daemon thread for every heartbeat session: reader threads block on the pipe and
-        cannot keep time, and a per-process timer would leak one thread per job."""
+        cannot keep time, and a per-process timer would leak one thread per job. The same tick
+        also enforces ``terminal.background_max_runtime_seconds`` (see _enforce_max_runtime)."""
+        last_runtime_check = 0.0
         while True:
             time.sleep(HEARTBEAT_TICK_SECONDS)
             now = time.time()
+            if now - last_runtime_check >= MAX_RUNTIME_CHECK_SECONDS:
+                last_runtime_check = now
+                try:
+                    self._enforce_max_runtime(now)
+                except Exception:
+                    logger.warning("background max-runtime check failed", exc_info=True)
             with self._lock:
                 due = [s for s in self._running.values()
                        if s.heartbeat_seconds > 0 and not s.exited
                        and now - s._heartbeat_last >= s.heartbeat_seconds]
             for session in due:
                 self._emit_heartbeat(session, now)
+
+    @staticmethod
+    def _background_max_runtime_seconds() -> float:
+        """``terminal.background_max_runtime_seconds``; 0 disables. Falls back to the default."""
+        return ProcessRegistry._config_seconds(
+            "background_max_runtime_seconds", MAX_RUNTIME_DEFAULT_SECONDS)
+
+    def _enforce_max_runtime(self, now: float) -> list[str]:
+        """Kill every running process older than the configured max runtime; returns killed ids.
+
+        Kills go through kill_process, so the whole tree is stopped (the wrapper shell ignores
+        SIGTERM while its child runs, so the tree kill escalates to SIGKILL). The kill is not
+        consumed: the owning agent still gets the completion notice with termination_source
+        ``max_runtime``, so it learns the job was stopped rather than seeing silence."""
+        limit = self._background_max_runtime_seconds()
+        if limit <= 0:
+            return []
+        with self._lock:
+            overdue = [s for s in self._running.values()
+                       if not s.exited and s.started_at and now - s.started_at >= limit]
+        killed = []
+        for session in overdue:
+            logger.warning(
+                "Background process %s (%s) exceeded terminal.background_max_runtime_seconds=%s; killing",
+                session.id, session.command[:200], int(limit))
+            result = self.kill_process(session.id, source="max_runtime", consume_output=False)
+            if result.get("status") in ("killed", "already_exited"):
+                killed.append(session.id)
+        return killed
 
     def _emit_heartbeat(self, session: ProcessSession, now: float) -> None:
         """Queue a heartbeat carrying the output since the last one. A tick with nothing new is
@@ -1151,6 +1192,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             reader.start()
             self._running[session.id] = session
         self._write_checkpoint()
+        # The shared tick thread also runs the max-runtime sweep, so it must exist even when
+        # no heartbeat is armed. Started outside self._lock (it takes the same lock).
+        self._ensure_heartbeat_thread()
 
     def _spawn_local_pty(self, session: ProcessSession, safe_command: str, env_vars: dict) -> ProcessSession:
         """PTY spawn for interactive CLI tools (Codex, Claude Code, REPLs).
